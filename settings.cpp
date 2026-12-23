@@ -82,8 +82,8 @@ static void defaults() {
   cfg.magic = CFG_MAGIC;
   strcpy(cfg.name, "Волчонок");
   cfg.ssid[0]=0; cfg.pass[0]=0;
-  strcpy(cfg.otaUrl,     "https://github.com/volkvolk1344-source/Companion/releases/download/v1.0.0/companion-v1.0.0.bin");
-  strcpy(cfg.otaPrevUrl, "https://github.com/volkvolk1344-source/Companion/releases/download/v1.0.0/companion-v1.0.0.bin");
+  strcpy(cfg.otaUrl,     "https://github.com/volkvolk1344-source/Companion/releases/download/v1.0.0/Companion.ino.bin");
+  strcpy(cfg.otaPrevUrl, "https://github.com/volkvolk1344-source/Companion/releases/download/v1.0.0/Companion.ino.bin");
   for (int i=0;i<7;i++) {
     if (i<=3) cfg.week[i]={9,0,18,0,true};
     else if (i==4) cfg.week[i]={9,0,17,0,true};
@@ -221,27 +221,49 @@ static const char* menuItems[10]={"Время и дата","Имя волка","
 static void menuRect(int i,int& bx,int& by){ bx=(i%2==0)?8:166; by=32+(i/2)*40; }
 
 static void fetchReleases() {
+  Serial.println("[OTA] fetchReleases start");
+  Serial.printf("[OTA] wifi=%d\n", wifi_connected());
   releaseCount=0; releasesError=0;
-  if (!wifi_connected()){ if(!wifi_connect(8000)) { releasesError=1; releasesFetched=true; return; } }
+  if (!wifi_connected()){
+    Serial.println("[OTA] connecting wifi...");
+    if(!wifi_connect(8000)) {
+      Serial.println("[OTA] wifi connect failed");
+      releasesError=1; releasesFetched=true; return;
+    }
+  }
   HTTPClient http;
   http.setTimeout(12000);
   WiFiClientSecure client;
   client.setInsecure();
-  if (!http.begin(client,"https://api.github.com/repos/volkvolk1344-source/Companion/releases")) { releasesError=2; releasesFetched=true; return; }
+  Serial.println("[OTA] http.begin...");
+  if (!http.begin(client,"https://api.github.com/repos/volkvolk1344-source/Companion/releases")) {
+    Serial.println("[OTA] http.begin failed");
+    releasesError=2; releasesFetched=true; return;
+  }
+  Serial.println("[OTA] http.GET...");
   int code=http.GET();
+  Serial.printf("[OTA] http code=%d\n", code);
   if (code!=HTTP_CODE_OK){ http.end(); releasesError=2; releasesFetched=true; return; }
   String payload=http.getString();
   http.end();
+  Serial.printf("[OTA] payload len=%d\n", payload.length());
   DynamicJsonDocument doc(16384);
   DeserializationError err=deserializeJson(doc,payload);
+  Serial.printf("[OTA] json err=%s, size=%d\n", err.c_str(), doc.size());
   if (err){ releasesError=3; releasesFetched=true; return; }
   for (int i=0;i<doc.size() && releaseCount<20;i++){
     if (doc[i]["assets"].size()>0){
       const char* tag=doc[i]["tag_name"];
       const char* url=doc[i]["assets"][0]["browser_download_url"];
-      if (tag && url){ releaseTags[releaseCount]=String(tag); releaseUrls[releaseCount]=String(url); releaseCount++; }
+      if (tag && url){
+        Serial.printf("[OTA] found: %s -> %s\n", tag, url);
+        releaseTags[releaseCount]=String(tag);
+        releaseUrls[releaseCount]=String(url);
+        releaseCount++;
+      }
     }
   }
+  Serial.printf("[OTA] total releases=%d\n", releaseCount);
   releasesFetched=true;
 }
 

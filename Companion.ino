@@ -58,13 +58,13 @@ void setup() {
 }
 
 void loop() {
+  wifi_autoTick();          // ← перемести сюда
+  settings_tick();          // ← и сюда
   if (currentScreen == SCREEN_MAIN) {
     if (!showButtons) pet_loop();
     day_checkCompletion();
     // после завершения экран мог стать DONE — дальше MAIN-логику не выполняем,
     // иначе таймер/панель дорисуются поверх белого экрана празднования
-    wifi_autoTick();
-    settings_tick();
     if (currentScreen == SCREEN_MAIN) {
       static int lastShownSec = -1;
       static bool wasActive = false;
