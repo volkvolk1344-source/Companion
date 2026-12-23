@@ -1,0 +1,487 @@
+#include <Arduino.h>
+#include <LittleFS.h>
+#include <TFT_eSPI.h>
+#include "settings.h"
+#include "config.h"
+#include "ui.h"
+#include "font.h"
+#include "clock.h"
+#include "timeinput.h"
+#include "myquotes.h"
+#include "wifimgr.h"
+#include "night.h"
+
+extern TFT_eSPI tft;
+extern int currentScreen;
+
+Settings cfg;
+const char* dowNames[7] = { "Пн","Вт","Ср","Чт","Пт","Сб","Вс" };
+
+static int page = 0;   // 0 меню,1 расписание,2 wifi,3 sync,4 update,6 цитаты,7 ввод цитаты,8 ввод,9 сети,10 сброс
+static int prevPage = 0;
+static int editDay = 0;
+static char qbuf[200];
+
+static char* editBuf = nullptr;
+static int editBufMax = 0;
+static char inputBackup[128];
+
+static char syncMsg[40] = "";
+static char otaMsg[40] = "";
+
+static String nets[16];
+static int netN = 0;
+static int scanOff = 0;
+
+static bool kbLang  = false;
+static bool kbUpper = false;
+static bool kbSym   = false;
+
+static const char* kbRuLow[5][8] = {
+  {"й","ц","у","к","е","н","г","ш"},
+  {"щ","з","х","ъ","ф","ы","в","а"},
+  {"п","р","о","л","д","ж","э","ё"},
+  {"я","ч","с","м","и","т","ь","б"},
+  {"ю",",",".","!","?","-",":","_"}
+};
+static const char* kbRuUp[5][8] = {
+  {"Й","Ц","У","К","Е","Н","Г","Ш"},
+  {"Щ","З","Х","Ъ","Ф","Ы","В","А"},
+  {"П","Р","О","Л","Д","Ж","Э","Ё"},
+  {"Я","Ч","С","М","И","Т","Ь","Б"},
+  {"Ю",",",".","!","?","-",":","_"}
+};
+static const char* kbEnLow[5][8] = {
+  {"q","w","e","r","t","y","u","i"},
+  {"o","p","a","s","d","f","g","h"},
+  {"j","k","l","z","x","c","v","b"},
+  {"n","m",",",".","!","?","-",":"},
+  {"_","\"","'","(",")","/","\\","@"}
+};
+static const char* kbEnUp[5][8] = {
+  {"Q","W","E","R","T","Y","U","I"},
+  {"O","P","A","S","D","F","G","H"},
+  {"J","K","L","Z","X","C","V","B"},
+  {"N","M",",",".","!","?","-",":"},
+  {"_","\"","'","(",")","/","\\","@"}
+};
+static const char* kbSymK[5][8] = {
+  {"1","2","3","4","5","6","7","8"},
+  {"9","0","-","_","=","+","<",">"},
+  {"#","$","%","&","*","@","|","\\"},
+  {"/",":",";","\"","'","`","~","^"},
+  {"(",")","[","]","{","}","!","?"}
+};
+
+static const char* (*kbCur())[8] {
+  if (kbSym) return kbSymK;
+  if (kbLang) return kbUpper ? kbEnUp : kbEnLow;
+  return kbUpper ? kbRuUp : kbRuLow;
+}
+
+static void defaults() {
+  cfg.magic = CFG_MAGIC;
+  strcpy(cfg.name, "Волчонок");
+  cfg.ssid[0] = 0;
+  cfg.pass[0] = 0;
+  strcpy(cfg.otaUrl, "http://192.168.1.100:8000/companion.bin");
+  for (int i=0;i<7;i++) {
+    if (i<=3)      cfg.week[i] = { 9,0,18,0,true };
+    else if (i==4) cfg.week[i] = { 9,0,17,0,true };
+    else           cfg.week[i] = { 10,0,16,0,false };
+  }
+  cfg.rem[0]={true,60,0}; cfg.rem[1]={true,240,0};
+  cfg.rem[2]={true,90,0}; cfg.rem[3]={true,45,0};
+  cfg.tasksDone=0;
+  cfg.groundIntroSeen=false; cfg.quoteIntroSeen=false; cfg.dayIntroSeen=false;
+  cfg.breatheIntroSeen=false; cfg.remindIntroSeen=false; cfg.moodIntroSeen=false;
+}
+
+void settings_load() {
+  defaults();
+  if (LittleFS.begin()) {
+    File f=LittleFS.open("/cfg.bin","r");
+    if (f) { Settings t; f.readBytes((char*)&t,sizeof(t)); f.close(); if (t.magic==CFG_MAGIC) cfg=t; }
+  }
+  for (int i=0;i<4;i++) cfg.rem[i].last=millis();
+  settings_save();
+}
+
+void settings_save() {
+  if (!LittleFS.begin()) return;
+  File f=LittleFS.open("/cfg.bin","w");
+  if (f) { f.write((uint8_t*)&cfg,sizeof(cfg)); f.close(); }
+}
+
+void settings_reset_intros() {
+  cfg.groundIntroSeen=false; cfg.quoteIntroSeen=false; cfg.dayIntroSeen=false;
+  cfg.breatheIntroSeen=false; cfg.remindIntroSeen=false; cfg.moodIntroSeen=false;
+  settings_save();
+}
+
+void settings_open() { page=0; setup_draw(); }
+
+static void bump(int*h,int*m,int step){ int t=*h*60+*m+step; if(t<0)t+=1440; if(t>=1440)t-=1440; *h=t/60; *m=t%60; }
+
+static void rowTime(int y,const char*label,int h,int m){
+  fcolor(COLOR_TEXT); ftext(label,16,y+16);
+  ui_button(150,y,34,30,"-"); ui_button(236,y,34,30,"+");
+  char b[10]; sprintf(b,"%02d:%02d",h,m);
+  fcolor(COLOR_ACCENT); ftext(b,192,y+16);
+}
+
+static void bufBackspace(char* b) {
+  int len=strlen(b);
+  if (len<=0) return;
+  if ((uint8_t)b[len-1] >= 0x80) len-=2; else len-=1;
+  if (len<0) len=0;
+  b[len]=0;
+}
+static void bufAppend(char* b, int max, const char* ch) {
+  int len=strlen(b);
+  int add=strlen(ch);
+  if (len+add > max) return;
+  strcpy(b+len, ch);
+}
+
+static void inputOpen(char* buf, int max, int back, bool startSym) {
+  editBuf = buf;
+  editBufMax = max;
+  strncpy(inputBackup, buf, 127);
+  inputBackup[127] = 0;
+  prevPage = back;
+  kbSym = startSym;
+  page = 8;
+  setup_draw();
+}
+
+static void drawPreview(const char* src, int boxY) {
+  tft.fillRect(8,boxY,304,36,COLOR_BG);
+  tft.drawRect(8,boxY,304,36,COLOR_ACCENT);
+  char l1[40], l2[40], cur[40];
+  l1[0]=l2[0]=cur[0]=0;
+  int ci=0, len=strlen(src);
+  for (int i=0;i<=len;i++) {
+    if (ci==36 || i==len) {
+      cur[ci]=0;
+      if (ci>0 || i==len) { strcpy(l1,l2); strcpy(l2,cur); }
+      ci=0;
+      if (i==len) break;
+    }
+    cur[ci++]=src[i];
+  }
+  fcolor(COLOR_TEXT);
+  ftext(l1,12,boxY+14);
+  ftext(l2,12,boxY+28);
+}
+
+static void drawKeyboard(int keyY) {
+  const char* (*kb)[8] = kbCur();
+  for (int r=0;r<5;r++)
+    for (int c=0;c<8;c++)
+      ui_button(4+c*39, keyY+r*22, 37, 20, kb[r][c]);
+  int ay = keyY + 5*22 + 4;
+  ui_button(8,   ay, 96, 22, kbLang ? "eng" : "рус");
+  if (kbSym) {
+    tft.fillRect(112, ay, 96, 22, 0x3A09);
+    tft.drawRect(112, ay, 96, 22, COLOR_DIM);
+    fcolor(COLOR_DIM); ftext("---", 144, ay+15);
+  } else {
+    ui_button(112, ay, 96, 22, kbUpper ? (kbLang?"ABC":"АБВ") : (kbLang?"abc":"абв"));
+  }
+  ui_button(216, ay, 96, 22, kbSym ? (kbLang?"abc":"абв") : "123");
+  int by = ay + 24;
+  ui_button(8,   by, 70, 22, "<-");
+  ui_button(82,  by, 110, 22, "Пробел");
+  ui_button(196, by, 120, 22, "ОК");
+}
+
+static void drawQuotesPage() {
+  fcolor(COLOR_ACCENT); ftext("Личные цитаты",16,20);
+  char b[24]; sprintf(b,"Цитат: %d", myq_count());
+  fcolor(COLOR_TEXT); ftext(b,16,50);
+  ui_button(60,80,200,30,"Добавить");
+  ui_button(60,120,200,30,"Удалить последнюю");
+  ui_button(130,180,60,30,"Назад");
+}
+
+static void drawWifiPage() {
+  fcolor(COLOR_ACCENT); ftext("Wi-Fi",16,20);
+  if (wifi_connected()) {
+    char ip[20]; wifi_ip(ip);
+    fcolor(COLOR_OK); ftext(ip,16,48);
+  } else {
+    fcolor(COLOR_DIM); ftext("Не подключено",16,48);
+  }
+  ui_button(60,66,200,26,"Поиск сетей");
+  ui_button(60,96,200,26,"SSID");
+  ui_button(60,126,200,26,"Пароль");
+  ui_button(60,156,200,26,"Подключиться");
+  ui_button(130,196,60,26,"Назад");
+}
+
+static void drawNetListPage() {
+  tft.fillScreen(COLOR_BG);
+  fcolor(COLOR_ACCENT); ftext("Сети Wi-Fi",16,16);
+  char cnt[24]; sprintf(cnt,"Найдено:%d",netN);
+  fcolor(COLOR_DIM); ftext(cnt,220,16);
+  int show = netN - scanOff;
+  if (show > 6) show = 6;
+  for (int r=0;r<show;r++) ui_button(20, 40+r*26, 280, 24, nets[scanOff+r].c_str());
+  if (show == 0) { fcolor(COLOR_DIM); ftext("Пусто",140,60); }
+  ui_button(20,206,60,26,"<");
+  ui_button(110,206,100,26,"Назад");
+  ui_button(240,206,60,26,">");
+}
+
+static void drawSyncPage() {
+  fcolor(COLOR_ACCENT); ftext("Синхронизация",16,20);
+  fcolor(COLOR_TEXT); ftext(syncMsg,16,50);
+  ui_button(60,90,200,30,"Синхр. время (NTP)");
+  ui_button(130,180,60,26,"Назад");
+}
+
+static void drawUpdatePage() {
+  fcolor(COLOR_ACCENT); ftext("Обновление",16,20);
+  fcolor(COLOR_TEXT); ftext(otaMsg,16,46);
+  ui_button(60,70,200,26,"URL прошивки");
+  ui_button(60,100,200,30,"Обновить по Wi-Fi");
+  ui_button(130,180,60,26,"Назад");
+}
+
+static void drawResetPage() {
+  fcolor(COLOR_ACCENT); ftext("Сброс счётчика",16,20);
+  char b[24]; sprintf(b,"Готово: %d", cfg.tasksDone);
+  fcolor(COLOR_TEXT); ftext(b,16,60);
+  fcolor(COLOR_TEXT); ftext("Сбросить на 0?",16,90);
+  ui_button(60,150,90,30,"Да");
+  ui_button(170,150,90,30,"Нет");
+}
+
+// ===== МЕНЮ: 2 столбца x 5 рядов, кнопки 148x36 =====
+static const char* menuItems[10] = {
+  "Время и дата","Имя волка",
+  "Цитаты","Расписание",
+  "Wi-Fi","Синхр.",
+  "Обновление","Инструкции",
+  "Сброс задач","Назад"
+};
+static void menuRect(int i, int* bx, int* by) {
+  *bx = (i % 2) ? 164 : 8;
+  *by = 30 + (i / 2) * 40;
+}
+
+void setup_draw() {
+  tft.fillScreen(COLOR_BG);
+  if (page==0) {
+    fcolor(COLOR_ACCENT); ftext("Настройки",16,16);
+    for (int i=0;i<10;i++) {
+      int bx,by; menuRect(i,&bx,&by);
+      ui_button(bx,by,148,36,menuItems[i]);
+    }
+    return;
+  }
+  if (page==1) {
+    fcolor(COLOR_ACCENT); ftext("Расписание",16,20);
+    ui_button(60,45,34,30,"<"); ui_button(220,45,34,30,">");
+    fcolor(COLOR_ACCENT);
+    int w=fwidth(dowNames[editDay]); ftext(dowNames[editDay],160-w/2,61);
+    DaySchedule& d=cfg.week[editDay];
+    rowTime(95,"Начало",d.sh,d.sm);
+    rowTime(135,"Конец",d.eh,d.em);
+    ui_button(60,170,90,26, d.on?"Вкл":"Выкл");
+    ui_button(170,170,60,26,"Назад");
+    return;
+  }
+  if (page==2) { drawWifiPage(); return; }
+  if (page==3) { drawSyncPage(); return; }
+  if (page==4) { drawUpdatePage(); return; }
+  if (page==6) { drawQuotesPage(); return; }
+  if (page==7) { drawPreview(qbuf,24); drawKeyboard(64); return; }
+  if (page==8) { fcolor(COLOR_ACCENT); ftext("Ввод текста",16,16); drawPreview(editBuf,26); drawKeyboard(64); return; }
+  if (page==9) { drawNetListPage(); return; }
+  if (page==10) { drawResetPage(); return; }
+  page=0; setup_draw();
+}
+
+static int keyboardTouch(int x, int y, char* buf, int max) {
+  if (y>=64 && y<=172) {
+    int r=(y-64)/22;
+    if ((y-64)%22<=20) {
+      int c=(x-4)/39;
+      if (r>=0&&r<5&&c>=0&&c<8) {
+        int kx=4+c*39;
+        if (x>=kx&&x<=kx+37) { bufAppend(buf,max,kbCur()[r][c]); return 1; }
+      }
+    }
+    return 0;
+  }
+  int ay=64+5*22+4;
+  if (y>=ay && y<=ay+22) {
+    if (x>=8&&x<=104){ kbLang=!kbLang; return 3; }
+    if (x>=112&&x<=208){ if(!kbSym){ kbUpper=!kbUpper; return 3; } return 0; }
+    if (x>=216&&x<=312){ kbSym=!kbSym; return 3; }
+    return 0;
+  }
+  int by=ay+24;
+  if (y>=by && y<=by+22) {
+    if (x>=8&&x<=78){ bufBackspace(buf); return 1; }
+    if (x>=82&&x<=192){ bufAppend(buf,max," "); return 1; }
+    if (x>=196&&x<=316){ return 2; }
+  }
+  return 0;
+}
+
+void setup_touch(int x,int y) {
+  extern void goMain();
+  if (page==0) {
+    for (int i=0;i<10;i++) {
+      int bx,by; menuRect(i,&bx,&by);
+      if (x>=bx&&x<=bx+148&&y>=by&&y<=by+36) {
+        if (i==9){ goMain(); return; }
+        if (i==8){ page=10; setup_draw(); return; }
+        if (i==7){ settings_reset_intros(); setup_draw(); return; }
+        if (i==0){ currentScreen=SCREEN_TIMEINPUT; timeinput_open(); return; }
+        if (i==1){ inputOpen(cfg.name,24,0,false); return; }
+        if (i==2){ page=6; setup_draw(); return; }
+        if (i==3){ page=1; editDay=(clock_weekdayNum()+6)%7; setup_draw(); return; }
+        if (i==4){ page=2; setup_draw(); return; }
+        if (i==5){ page=3; setup_draw(); return; }
+        if (i==6){ page=4; setup_draw(); return; }
+      }
+    }
+    return;
+  }
+  if (page==1) {
+    if (y>=45&&y<=75) {
+      if (x>=60&&x<=94){editDay=(editDay+6)%7;setup_draw();return;}
+      if (x>=220&&x<=254){editDay=(editDay+1)%7;setup_draw();return;}
+    }
+    DaySchedule& d=cfg.week[editDay];
+    if (y>=95&&y<=125) {
+      if (x>=150&&x<=184){bump(&d.sh,&d.sm,-15);settings_save();setup_draw();return;}
+      if (x>=236&&x<=270){bump(&d.sh,&d.sm,15);settings_save();setup_draw();return;}
+    }
+    if (y>=135&&y<=165) {
+      if (x>=150&&x<=184){bump(&d.eh,&d.em,-15);settings_save();setup_draw();return;}
+      if (x>=236&&x<=270){bump(&d.eh,&d.em,15);settings_save();setup_draw();return;}
+    }
+    if (y>=170&&y<=196) {
+      if (x>=60&&x<=150){d.on=!d.on;settings_save();setup_draw();return;}
+      if (x>=170&&x<=230){page=0;setup_draw();return;}
+    }
+    return;
+  }
+  if (page==2) {
+    if (x>=60&&x<=260&&y>=66&&y<=92) {
+      tft.fillRect(8,44,300,14,COLOR_BG);
+      fcolor(COLOR_ACCENT); ftext("Поиск сетей...",16,48);
+      netN = wifi_scanNet(nets, 16);
+      scanOff = 0;
+      page = 9;
+      setup_draw();
+      return;
+    }
+    if (x>=60&&x<=260&&y>=96&&y<=122){ inputOpen(cfg.ssid,32,2,false); return; }
+    if (x>=60&&x<=260&&y>=126&&y<=152){ inputOpen(cfg.pass,64,2,false); return; }
+    if (x>=60&&x<=260&&y>=156&&y<=182){
+      tft.fillRect(8,44,300,14,COLOR_BG);
+      fcolor(COLOR_ACCENT); ftext("Подключение...",16,48);
+      wifi_connect(10000);
+      setup_draw();
+      return;
+    }
+    if (x>=130&&x<=190&&y>=196&&y<=222){page=0;setup_draw();return;}
+    return;
+  }
+  if (page==3) {
+    if (x>=60&&x<=260&&y>=90&&y<=120){
+      strcpy(syncMsg,"Подключение...");
+      setup_draw();
+      if (!wifi_connected()) wifi_connect(10000);
+      uint32_t ep=0;
+      if (wifi_connected() && ntp_sync(&ep)) {
+        clock_setFromEpoch(ep);
+        sprintf(syncMsg,"Готово: %02d:%02d %02d.%02d",
+                clock_hour(),clock_min(),clock_day(),clock_month());
+      } else {
+        strcpy(syncMsg,"Ошибка NTP");
+      }
+      setup_draw(); return;
+    }
+    if (x>=130&&x<=190&&y>=180&&y<=206){page=0;setup_draw();return;}
+    return;
+  }
+  if (page==4) {
+    if (x>=60&&x<=260&&y>=70&&y<=96){ inputOpen(cfg.otaUrl,127,4,false); return; }
+    if (x>=60&&x<=260&&y>=100&&y<=130){
+      strcpy(otaMsg,"Загрузка...");
+      setup_draw();
+      if (!wifi_connected()) wifi_connect(10000);
+      int r = ota_update(cfg.otaUrl);
+      if (r==0) {
+        strcpy(otaMsg,"Успех! Перезагрузка");
+        setup_draw();
+        delay(1200);
+        ESP.restart();
+      } else {
+        sprintf(otaMsg,"Ошибка %d", r);
+        setup_draw();
+      }
+      return;
+    }
+    if (x>=130&&x<=190&&y>=180&&y<=206){page=0;setup_draw();return;}
+    return;
+  }
+  if (page==6) {
+    if (x>=60&&x<=260&&y>=80&&y<=110){ qbuf[0]=0; kbSym=false; page=7; setup_draw(); return; }
+    if (x>=60&&x<=260&&y>=120&&y<=150){ myq_deleteLast(); setup_draw(); return; }
+    if (x>=130&&x<=190&&y>=180&&y<=210){ page=0; setup_draw(); return; }
+    return;
+  }
+  if (page==7) {
+    if (y<62){ page=6; setup_draw(); return; }
+    int r = keyboardTouch(x,y,qbuf,199);
+    if (r==1){ drawPreview(qbuf,24); return; }
+    if (r==3){ drawKeyboard(64); return; }
+    if (r==2){ if (strlen(qbuf)>=3) myq_add(qbuf); page=6; setup_draw(); return; }
+    return;
+  }
+  if (page==8) {
+    if (y<62){ strcpy(editBuf,inputBackup); page=prevPage; setup_draw(); return; }
+    int r = keyboardTouch(x,y,editBuf,editBufMax);
+    if (r==1){ drawPreview(editBuf,26); return; }
+    if (r==3){ drawKeyboard(64); return; }
+    if (r==2){ settings_save(); page=prevPage; setup_draw(); return; }
+    return;
+  }
+  if (page==9) {
+    int show = netN - scanOff; if (show>6) show=6;
+    if (y>=40&&y<=196) {
+      int r=(y-40)/26;
+      if ((y-40)%26<=24 && r>=0 && r<show) {
+        strncpy(cfg.ssid, nets[scanOff+r].c_str(), 32);
+        cfg.ssid[32]=0;
+        settings_save();
+        inputOpen(cfg.pass,64,2,false);
+        return;
+      }
+      return;
+    }
+    if (y>=206&&y<=232) {
+      if (x>=20&&x<=80){ scanOff-=6; if(scanOff<0)scanOff=0; setup_draw(); return; }
+      if (x>=110&&x<=210){ page=2; setup_draw(); return; }
+      if (x>=240&&x<=300){ scanOff+=6; if(scanOff>netN-6)scanOff=(netN>6)?netN-6:0; setup_draw(); return; }
+    }
+    return;
+  }
+  if (page==10) {
+    if (x>=60&&x<=150&&y>=150&&y<=180) {   // Да
+      cfg.tasksDone=0; settings_save(); night_resetBaseline();
+      page=0; setup_draw(); return;
+    }
+    if (x>=170&&x<=260&&y>=150&&y<=180) { page=0; setup_draw(); return; }  // Нет
+    return;
+  }
+  if (x>=130&&x<=190&&y>=180&&y<=210){page=0;setup_draw();return;}
+}

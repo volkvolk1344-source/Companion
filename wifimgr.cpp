@@ -1,0 +1,95 @@
+#include <Arduino.h>
+#include <WiFi.h>
+#include <WiFiUdp.h>
+#include <HTTPClient.h>
+#include <Update.h>
+#include "wifimgr.h"
+#include "settings.h"
+#include "config.h"
+
+bool wifi_connected() {
+  return WiFi.status() == WL_CONNECTED;
+}
+
+bool wifi_connect(uint32_t timeoutMs) {
+  if (wifi_connected()) return true;
+  if (strlen(cfg.ssid) == 0) return false;
+  WiFi.mode(WIFI_STA);
+  WiFi.setTxPower(WIFI_POWER_11dBm);
+  WiFi.begin(cfg.ssid, cfg.pass);
+  uint32_t t0 = millis();
+  while (millis() - t0 < timeoutMs) {
+    if (WiFi.status() == WL_CONNECTED) {
+      WiFi.setSleep(true);
+      return true;
+    }
+    delay(100);
+  }
+  return wifi_connected();
+}
+
+int wifi_scanNet(String* out, int max) {
+  WiFi.mode(WIFI_STA);
+  WiFi.setTxPower(WIFI_POWER_11dBm);
+  pinMode(TFT_BL, OUTPUT);
+  digitalWrite(TFT_BL, LOW);
+  int n = WiFi.scanNetworks(false, false, true, 120);
+  digitalWrite(TFT_BL, HIGH);
+  if (n < 0) n = 0;
+  if (n > max) n = max;
+  for (int i = 0; i < n; i++) out[i] = WiFi.SSID(i);
+  WiFi.scanDelete();
+  WiFi.mode(WIFI_OFF);
+  return n;
+}
+
+void wifi_ip(char* buf) {
+  if (!wifi_connected()) { buf[0] = 0; return; }
+  IPAddress ip = WiFi.localIP();
+  sprintf(buf, "%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
+}
+
+bool ntp_sync(uint32_t* epochOut) {
+  if (!wifi_connected()) return false;
+  WiFiUDP udp;
+  udp.begin(2390);
+  IPAddress ip;
+  if (!WiFi.hostByName("ru.pool.ntp.org", ip)) { udp.stop(); return false; }
+  uint8_t buf[48];
+  memset(buf, 0, 48);
+  buf[0] = 0x1B;
+  udp.beginPacket(ip, 123);
+  udp.write(buf, 48);
+  udp.endPacket();
+  uint32_t t0 = millis();
+  while (millis() - t0 < 4000) {
+    if (udp.parsePacket()) {
+      udp.read(buf, 48);
+      uint32_t secs = ((uint32_t)buf[40] << 24) | ((uint32_t)buf[41] << 16)
+                    | ((uint32_t)buf[42] << 8)  |  (uint32_t)buf[43];
+      secs -= 2208988800UL;
+      secs += 3 * 3600;
+      if (epochOut) *epochOut = secs;
+      udp.stop();
+      return true;
+    }
+    delay(10);
+  }
+  udp.stop();
+  return false;
+}
+
+int ota_update(const char* url) {
+  if (!wifi_connected()) return -1;
+  HTTPClient http;
+  http.begin(url);
+  int code = http.GET();
+  if (code != HTTP_CODE_OK) { http.end(); return -2; }
+  if (!Update.begin(UPDATE_SIZE_UNKNOWN)) { http.end(); return -3; }
+  WiFiClient* s = http.getStreamPtr();
+  Update.writeStream(*s);
+  if (!Update.end(true)) { http.end(); return -3; }
+  if (!Update.isFinished()) { http.end(); return -3; }
+  http.end();
+  return 0;
+}
