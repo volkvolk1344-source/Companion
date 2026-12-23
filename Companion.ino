@@ -79,6 +79,10 @@ void loop() {
       static int lastMinute = -1;
       int curMinute = clock_min();
       if (curMinute != lastMinute) { lastMinute = curMinute; ui_updateTopBarTime(); ui_updateTaskTimer(); }
+            // тик таймера рабочего дня каждую секунду (даже без активной задачи)
+      static int lastDaySec = -1;
+      int dsec = clock_second();
+      if (dsec != lastDaySec) { lastDaySec = dsec; ui_updateTaskTimer(); }
 
       // АВТО-ЦИТАТА: несколько раз в день (8:00-21:00), интервал 2-4 часа
       static uint32_t nextQuoteMs = 0;

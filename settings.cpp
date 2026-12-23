@@ -353,10 +353,13 @@ void setup_touch(int x,int y) {
       for(int i=0;i<show;i++){
         if(x>=60&&x<=260&&y>=80+i*28&&y<=104+i*28){
           releasePage=1; strcpy(otaMsg,"Загрузка: 0%"); setup_draw();
-          if(!wifi_connected()) wifi_connect(10000);
           int r=ota_update_with_progress(releaseUrls[i].c_str(),[](int d,int t){
-            if(t>0) sprintf(otaMsg,"Загрузка: %d%%",(d*100)/t); else sprintf(otaMsg,"Загрузка: %d КБ",d/1024);
-            tft.fillRect(16,80,288,16,COLOR_BG); fcolor(COLOR_TEXT); ftext(otaMsg,16,80);
+            if(t>0){
+              int pct=(d*100)/t;
+              sprintf(otaMsg,"Загрузка: %3d%%",pct);   // фикс. ширина — % не прыгает
+            } else sprintf(otaMsg,"Загрузка: %d КБ",d/1024);
+            tft.fillRect(16,68,288,26,COLOR_BG);        // стираем с запасом над baseline
+            fcolor(COLOR_TEXT); ftext(otaMsg,16,80);
           });
           if(r==0){ strcpy(otaMsg,"Успех! Перезагрузка"); setup_draw(); delay(1200); ESP.restart(); }
           else if(r==-1) strcpy(otaMsg,"Нет сети");
