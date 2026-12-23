@@ -75,23 +75,40 @@ bool ntp_sync(uint32_t* epochOut) {
   return false;
 }
 
-// OTA: поддерживает https (GitHub Releases) и редиректы
-int ota_update(const char* url) {
+int ota_update_with_progress(const char* url, ProgressCallback cb) {
   if (!wifi_connected()) return -1;
   HTTPClient http;
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   http.setRedirectLimit(5);
   WiFiClientSecure client;
-  client.setInsecure();              // GitHub TLS без проверки сертификата
+  client.setInsecure();
   if (!http.begin(client, url)) return -2;
   int code = http.GET();
   if (code != HTTP_CODE_OK) { http.end(); return -2; }
   int len = http.getSize();
   if (!Update.begin(len > 0 ? (size_t)len : UPDATE_SIZE_UNKNOWN)) { http.end(); return -3; }
   WiFiClient* s = http.getStreamPtr();
-  Update.writeStream(*s);
+  uint8_t buf[512];
+  int downloaded = 0;
+  int remaining = len;
+  while (http.connected() && (remaining > 0 || len == -1)) {
+    size_t size = s->available();
+    if (size) {
+      int c = s->readBytes(buf, ((size > sizeof(buf)) ? sizeof(buf) : size));
+      Update.write(buf, c);
+      downloaded += c;
+      if (cb) cb(downloaded, len);
+      if (len > 0) remaining -= c;
+    } else {
+      delay(10);
+    }
+  }
   if (!Update.end(true)) { http.end(); return -3; }
   if (!Update.isFinished()) { http.end(); return -3; }
   http.end();
   return 0;
+}
+
+int ota_update(const char* url) {
+  return ota_update_with_progress(url, nullptr);
 }

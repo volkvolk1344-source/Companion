@@ -1,6 +1,9 @@
 #include <Arduino.h>
 #include <LittleFS.h>
 #include <TFT_eSPI.h>
+#include <ArduinoJson.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
 #include "settings.h"
 #include "config.h"
 #include "ui.h"
@@ -11,16 +14,23 @@
 #include "wifimgr.h"
 #include "night.h"
 
+
 extern TFT_eSPI tft;
 extern int currentScreen;
 
 Settings cfg;
 const char* dowNames[7] = { "Пн","Вт","Ср","Чт","Пт","Сб","Вс" };
 
-static int page = 0;   // 0 меню,1 расписание,2 wifi,3 sync,4 update,6 цитаты,7 ввод цитаты,8 ввод,9 сети,10 сброс
+static int page = 0;
 static int prevPage = 0;
 static int editDay = 0;
 static char qbuf[200];
+
+static String releaseTags[20];
+static String releaseUrls[20];
+static int releaseCount = 0;
+static int releasePage = 0;
+static bool releasesFetched = false;
 
 static char* editBuf = nullptr;
 static int editBufMax = 0;
@@ -120,7 +130,7 @@ void settings_reset_intros() {
   settings_save();
 }
 
-void settings_open() { page=0; setup_draw(); }
+void settings_open() { page=0; releasesFetched=false; releaseCount=0; setup_draw(); }
 
 static void bump(int*h,int*m,int step){ int t=*h*60+*m+step; if(t<0)t+=1440; if(t>=1440)t-=1440; *h=t/60; *m=t%60; }
 
@@ -242,16 +252,32 @@ static void drawSyncPage() {
   ui_button(130,180,60,26,"Назад");
 }
 
+// ===== ЭКРАН ОБНОВЛЕНИЯ: список версий с GitHub =====
 static void drawUpdatePage() {
   fcolor(COLOR_ACCENT); ftext("Обновление",16,20);
   char vb[24]; sprintf(vb,"Версия: %s",FW_VERSION);
   fcolor(COLOR_TEXT); ftext(vb,16,46);
-  fcolor(COLOR_DIM); ftext(otaMsg,16,64);
-  ui_button(60,80,200,24,"URL новой прошивки");
-  ui_button(60,108,200,24,"URL отката");
-  ui_button(60,136,95,28,"Обновить");
-  ui_button(165,136,95,28,"Откат");
-  ui_button(130,180,60,26,"Назад");
+
+  if (releasePage == 1) {
+    // режим загрузки — показываем прогресс
+    fcolor(COLOR_TEXT); ftext(otaMsg, 16, 80);
+    ui_button(130, 180, 60, 26, "Назад");
+    return;
+  }
+
+  // режим списка версий
+  if (releaseCount == 0) {
+    fcolor(COLOR_DIM); ftext("Загрузка списка...", 16, 64);
+  } else {
+    fcolor(COLOR_DIM); ftext("Выбери версию:", 16, 64);
+    int show = releaseCount;
+    if (show > 4) show = 4;
+    for (int i = 0; i < show; i++) {
+      ui_button(60, 80 + i * 28, 200, 24, releaseTags[i].c_str());
+    }
+  }
+  ui_button(60, 210, 200, 24, "URL вручную");
+  ui_button(130, 180, 60, 26, "Назад");
 }
 
 static void drawResetPage() {
@@ -263,7 +289,7 @@ static void drawResetPage() {
   ui_button(170,150,90,30,"Нет");
 }
 
-// ===== МЕНЮ: 2 столбца x 5 рядов, кнопки 150x36 =====
+// ===== МЕНЮ: 2 столбца x 5 рядов =====
 static const char* menuItems[10] = {
   "Время и дата", "Имя волка",
   "Цитаты",       "Расписание",
@@ -274,6 +300,37 @@ static const char* menuItems[10] = {
 static void menuRect(int i, int& bx, int& by) {
   bx = (i % 2 == 0) ? 8 : 166;
   by = 32 + (i / 2) * 40;
+}
+
+// ===== Парсинг списка релизов с GitHub =====
+static void fetchReleases() {
+  if (releasesFetched) return;
+  releasesFetched = true;
+  releaseCount = 0;
+  if (!wifi_connected()) return;
+
+  HTTPClient http;
+  WiFiClientSecure client;
+  client.setInsecure();
+  http.begin(client, "https://api.github.com/repos/volkvolk1344-source/Companion/releases");
+  int code = http.GET();
+  if (code != HTTP_CODE_OK) { http.end(); return; }
+  String payload = http.getString();
+  http.end();
+
+  DynamicJsonDocument doc(8192);
+  DeserializationError err = deserializeJson(doc, payload);
+  if (err) return;
+
+  for (int i = 0; i < doc.size() && releaseCount < 20; i++) {
+    const char* tag = doc[i]["tag_name"];
+    if (doc[i]["assets"].size() > 0) {
+      const char* url = doc[i]["assets"][0]["browser_download_url"];
+      releaseTags[releaseCount] = String(tag);
+      releaseUrls[releaseCount] = String(url);
+      releaseCount++;
+    }
+  }
 }
 
 // ================= РИСОВАНИЕ =================
@@ -301,7 +358,11 @@ void setup_draw() {
   }
   if (page==2) { drawWifiPage(); return; }
   if (page==3) { drawSyncPage(); return; }
-  if (page==4) { drawUpdatePage(); return; }
+  if (page==4) {
+    if (!releasesFetched) fetchReleases();
+    drawUpdatePage();
+    return;
+  }
   if (page==6) { drawQuotesPage(); return; }
   if (page==7) { drawPreview(qbuf,24); drawKeyboard(64); return; }
   if (page==8) { fcolor(COLOR_ACCENT); ftext("Ввод текста",16,16); drawPreview(editBuf,26); drawKeyboard(64); return; }
@@ -310,7 +371,7 @@ void setup_draw() {
   page=0; setup_draw();
 }
 
-// ================= КЛАВИАТУРА (тапы) =================
+// ================= КЛАВИАТУРА =================
 static int keyboardTouch(int x, int y, char* buf, int max) {
   if (y>=64 && y<=172) {
     int r=(y-64)/22;
@@ -421,23 +482,55 @@ void setup_touch(int x,int y) {
     return;
   }
   if (page==4) {
-    if (x>=60&&x<=260&&y>=80&&y<=104){ inputOpen(cfg.otaUrl,127,4,false); return; }
-    if (x>=60&&x<=260&&y>=108&&y<=132){ inputOpen(cfg.otaPrevUrl,127,4,false); return; }
-    if (y>=136&&y<=164) {
-      const char* u = nullptr;
-      if (x>=60&&x<=155) u = cfg.otaUrl;
-      else if (x>=165&&x<=260) u = cfg.otaPrevUrl;
-      if (u) {
-        strcpy(otaMsg,"Загрузка...");
-        setup_draw();
-        if (!wifi_connected()) wifi_connect(10000);
-        int r = ota_update(u);
-        if (r==0) { strcpy(otaMsg,"Успех! Перезагрузка"); setup_draw(); delay(1200); ESP.restart(); }
-        else { sprintf(otaMsg,"Ошибка %d",r); setup_draw(); }
-        return;
+    if (releasePage == 0) {
+      // тап по версии из списка
+      int show = releaseCount;
+      if (show > 4) show = 4;
+      for (int i = 0; i < show; i++) {
+        if (x>=60&&x<=260&&y>=80+i*28&&y<=104+i*28) {
+          releasePage = 1;
+          strcpy(otaMsg, "Подключение...");
+          setup_draw();
+          if (!wifi_connected()) {
+            wifi_connect(10000);
+            if (!wifi_connected()) {
+              strcpy(otaMsg, "Нет сети");
+              setup_draw();
+              delay(1500);
+              releasePage = 0;
+              setup_draw();
+              return;
+            }
+          }
+          strcpy(otaMsg, "Загрузка: 0%");
+          setup_draw();
+          int r = ota_update_with_progress(releaseUrls[i].c_str(), [](int d, int t) {
+            if (t > 0) sprintf(otaMsg, "Загрузка: %d%%", (d * 100) / t);
+            else sprintf(otaMsg, "Загрузка: %d КБ", d / 1024);
+            tft.fillRect(16, 80, 288, 16, COLOR_BG);
+            fcolor(COLOR_TEXT); ftext(otaMsg, 16, 80);
+          });
+          if (r == 0) {
+            strcpy(otaMsg, "Успех! Перезагрузка");
+            setup_draw();
+            delay(1200);
+            ESP.restart();
+          } else if (r == -1) strcpy(otaMsg, "Нет сети");
+          else if (r == -2) strcpy(otaMsg, "Ошибка HTTP");
+          else if (r == -3) strcpy(otaMsg, "Ошибка прошивки");
+          else sprintf(otaMsg, "Ошибка %d", r);
+          setup_draw();
+          delay(2000);
+          releasePage = 0;
+          setup_draw();
+          return;
+        }
       }
+      if (x>=60&&x<=260&&y>=210&&y<=234) { inputOpen(cfg.otaUrl, 127, 4, false); return; }
+      if (x>=130&&x<=190&&y>=180&&y<=206) { page=0; setup_draw(); return; }
+      return;
     }
-    if (x>=130&&x<=190&&y>=180&&y<=206){page=0;setup_draw();return;}
+    // releasePage == 1 — во время загрузки тапы игнорируются
     return;
   }
   if (page==6) {
@@ -483,11 +576,11 @@ void setup_touch(int x,int y) {
     return;
   }
   if (page==10) {
-    if (x>=60&&x<=150&&y>=150&&y<=180) {   // Да
+    if (x>=60&&x<=150&&y>=150&&y<=180) {
       cfg.tasksDone=0; settings_save(); night_resetBaseline();
       page=0; setup_draw(); return;
     }
-    if (x>=170&&x<=260&&y>=150&&y<=180) { page=0; setup_draw(); return; }  // Нет
+    if (x>=170&&x<=260&&y>=150&&y<=180) { page=0; setup_draw(); return; }
     return;
   }
   if (x>=130&&x<=190&&y>=180&&y<=210){page=0;setup_draw();return;}

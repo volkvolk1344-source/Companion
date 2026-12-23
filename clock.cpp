@@ -20,31 +20,54 @@ void clock_init() {
   Serial.println("Initializing RTC...");
   Wire.begin(I2C_SDA, I2C_SCL);
   delay(100);
-  if (!rtc.begin()) { Serial.println("RTC not found!"); valid=false; rtcFound=false; return; }
+  if (!rtc.begin()) {
+    Serial.println("RTC not found!");
+    valid = false;
+    rtcFound = false;
+    return;
+  }
   Serial.println("RTC found!");
   rtcFound = true;
-  if (rtc.lostPower()) rtc.adjust(DateTime(F(__DATE__), F(__TIME__)));
+  if (rtc.lostPower()) {
+    Serial.println("RTC lost power, setting to compile time");
+    rtc.adjust(DateTime(F(__DATE__), F(__TIME__)));
+  }
   clock_syncFromRTC();
 }
 
 void clock_syncFromRTC() {
   if (!rtcFound) return;
   DateTime now = rtc.now();
-  h=now.hour(); m=now.minute(); s=now.second();
-  d=now.day(); mo=now.month(); y=now.year();
-  wd=now.dayOfTheWeek();
-  valid=true; lastSync=millis();
+  h = now.hour();
+  m = now.minute();
+  s = now.second();
+  d = now.day();
+  mo = now.month();
+  y = now.year();
+  wd = now.dayOfTheWeek();
+  valid = true;
+  lastSync = millis();
 }
 
 void clock_set(int hour, int minute) {
-  h=hour; m=minute; valid=true;
-  if (rtcFound) { DateTime n=rtc.now(); rtc.adjust(DateTime(n.year(),n.month(),n.day(),h,m,n.second())); }
-  lastSync=millis();
+  h = hour;
+  m = minute;
+  valid = true;
+  if (rtcFound) {
+    DateTime now = rtc.now();
+    rtc.adjust(DateTime(now.year(), now.month(), now.day(), h, m, now.second()));
+  }
+  lastSync = millis();
 }
 
 void clock_setDate(int dd, int mm, int yy) {
-  d=dd; mo=mm; y=yy; valid=true;
-  if (rtcFound) { DateTime n=rtc.now(); rtc.adjust(DateTime(yy,mm,dd,n.hour(),n.minute(),n.second())); clock_syncFromRTC(); }
+  d = dd; mo = mm; y = yy;
+  valid = true;
+  if (rtcFound) {
+    DateTime now = rtc.now();
+    rtc.adjust(DateTime(yy, mm, dd, now.hour(), now.minute(), now.second()));
+    clock_syncFromRTC();
+  }
 }
 
 void clock_setFromEpoch(uint32_t e) {

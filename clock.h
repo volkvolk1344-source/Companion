@@ -14,6 +14,6 @@ void clock_syncFromRTC();
 int clock_day();
 int clock_month();
 int clock_year();
-int clock_weekdayNum();  // 0=Вс .. 6=Сб
+int clock_weekdayNum();
 const char* clock_weekday();
 #endif
