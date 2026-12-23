@@ -1,6 +1,5 @@
 #include <Arduino.h>
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
 #include <WiFiUdp.h>
 #include <HTTPClient.h>
 #include <Update.h>
@@ -8,7 +7,9 @@
 #include "settings.h"
 #include "config.h"
 
-bool wifi_connected() { return WiFi.status() == WL_CONNECTED; }
+bool wifi_connected() {
+  return WiFi.status() == WL_CONNECTED;
+}
 
 bool wifi_connect(uint32_t timeoutMs) {
   if (wifi_connected()) return true;
@@ -18,7 +19,10 @@ bool wifi_connect(uint32_t timeoutMs) {
   WiFi.begin(cfg.ssid, cfg.pass);
   uint32_t t0 = millis();
   while (millis() - t0 < timeoutMs) {
-    if (WiFi.status() == WL_CONNECTED) { WiFi.setSleep(true); return true; }
+    if (WiFi.status() == WL_CONNECTED) {
+      WiFi.setSleep(true);
+      return true;
+    }
     delay(100);
   }
   return wifi_connected();
@@ -75,19 +79,13 @@ bool ntp_sync(uint32_t* epochOut) {
   return false;
 }
 
-// OTA: поддерживает https (GitHub Releases) и редиректы
 int ota_update(const char* url) {
   if (!wifi_connected()) return -1;
   HTTPClient http;
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  http.setRedirectLimit(5);
-  WiFiClientSecure client;
-  client.setInsecure();              // GitHub TLS без проверки сертификата
-  if (!http.begin(client, url)) return -2;
+  http.begin(url);
   int code = http.GET();
   if (code != HTTP_CODE_OK) { http.end(); return -2; }
-  int len = http.getSize();
-  if (!Update.begin(len > 0 ? (size_t)len : UPDATE_SIZE_UNKNOWN)) { http.end(); return -3; }
+  if (!Update.begin(UPDATE_SIZE_UNKNOWN)) { http.end(); return -3; }
   WiFiClient* s = http.getStreamPtr();
   Update.writeStream(*s);
   if (!Update.end(true)) { http.end(); return -3; }

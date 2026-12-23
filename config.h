@@ -1,6 +1,5 @@
 #ifndef CONFIG_H
 #define CONFIG_H
-#define FW_VERSION "1.0.1"
 
 #define TFT_BL 21
 #define XPT2046_IRQ 36

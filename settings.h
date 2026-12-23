@@ -5,7 +5,7 @@
 struct RemCfg { bool on; int interval; uint32_t last; };
 struct DaySchedule { int sh, sm, eh, em; bool on; };
 
-#define CFG_MAGIC 0xCAFE0007
+#define CFG_MAGIC 0xCAFE0006
 
 struct Settings {
   uint32_t magic;
@@ -13,7 +13,6 @@ struct Settings {
   char ssid[33];
   char pass[65];
   char otaUrl[128];
-  char otaPrevUrl[128];
   DaySchedule week[7];
   RemCfg rem[4];
   int tasksDone;

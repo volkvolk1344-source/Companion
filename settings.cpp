@@ -84,8 +84,7 @@ static void defaults() {
   strcpy(cfg.name, "Волчонок");
   cfg.ssid[0] = 0;
   cfg.pass[0] = 0;
-  strcpy(cfg.otaUrl,     "https://github.com/volkvolk1344-source/Companion/releases/download/v1.0.0/companion-v1.0.0.bin");
-  strcpy(cfg.otaPrevUrl, "https://github.com/volkvolk1344-source/Companion/releases/download/v1.0.0/companion-v1.0.0.bin");
+  strcpy(cfg.otaUrl, "http://192.168.1.100:8000/companion.bin");
   for (int i=0;i<7;i++) {
     if (i<=3)      cfg.week[i] = { 9,0,18,0,true };
     else if (i==4) cfg.week[i] = { 9,0,17,0,true };
@@ -244,46 +243,41 @@ static void drawSyncPage() {
 
 static void drawUpdatePage() {
   fcolor(COLOR_ACCENT); ftext("Обновление",16,20);
-  char vb[24]; sprintf(vb,"Версия: %s",FW_VERSION);
-  fcolor(COLOR_TEXT); ftext(vb,16,46);
-  fcolor(COLOR_DIM); ftext(otaMsg,16,64);
-  ui_button(60,80,200,24,"URL новой прошивки");
-  ui_button(60,108,200,24,"URL отката");
-  ui_button(60,136,95,28,"Обновить");
-  ui_button(165,136,95,28,"Откат");
+  fcolor(COLOR_TEXT); ftext(otaMsg,16,46);
+  ui_button(60,70,200,26,"URL прошивки");
+  ui_button(60,100,200,30,"Обновить по Wi-Fi");
   ui_button(130,180,60,26,"Назад");
 }
 
 static void drawResetPage() {
   fcolor(COLOR_ACCENT); ftext("Сброс счётчика",16,20);
-  char b[24]; sprintf(b,"Готово: %d",cfg.tasksDone);
+  char b[24]; sprintf(b,"Готово: %d", cfg.tasksDone);
   fcolor(COLOR_TEXT); ftext(b,16,60);
   fcolor(COLOR_TEXT); ftext("Сбросить на 0?",16,90);
   ui_button(60,150,90,30,"Да");
   ui_button(170,150,90,30,"Нет");
 }
 
-// ===== МЕНЮ: 2 столбца x 5 рядов, кнопки 150x36 =====
+// ===== МЕНЮ: 2 столбца x 5 рядов, кнопки 148x36 =====
 static const char* menuItems[10] = {
-  "Время и дата", "Имя волка",
-  "Цитаты",       "Расписание",
-  "Wi-Fi",        "Синхр.",
-  "Обновление",   "Инструкции",
-  "Сброс задач",  "Назад"
+  "Время и дата","Имя волка",
+  "Цитаты","Расписание",
+  "Wi-Fi","Синхр.",
+  "Обновление","Инструкции",
+  "Сброс задач","Назад"
 };
-static void menuRect(int i, int& bx, int& by) {
-  bx = (i % 2 == 0) ? 8 : 166;
-  by = 32 + (i / 2) * 40;
+static void menuRect(int i, int* bx, int* by) {
+  *bx = (i % 2) ? 164 : 8;
+  *by = 30 + (i / 2) * 40;
 }
 
-// ================= РИСОВАНИЕ =================
 void setup_draw() {
   tft.fillScreen(COLOR_BG);
   if (page==0) {
     fcolor(COLOR_ACCENT); ftext("Настройки",16,16);
     for (int i=0;i<10;i++) {
-      int bx,by; menuRect(i,bx,by);
-      ui_button(bx,by,150,36,menuItems[i]);
+      int bx,by; menuRect(i,&bx,&by);
+      ui_button(bx,by,148,36,menuItems[i]);
     }
     return;
   }
@@ -310,7 +304,6 @@ void setup_draw() {
   page=0; setup_draw();
 }
 
-// ================= КЛАВИАТУРА (тапы) =================
 static int keyboardTouch(int x, int y, char* buf, int max) {
   if (y>=64 && y<=172) {
     int r=(y-64)/22;
@@ -339,13 +332,12 @@ static int keyboardTouch(int x, int y, char* buf, int max) {
   return 0;
 }
 
-// ================= ТАПЫ =================
 void setup_touch(int x,int y) {
   extern void goMain();
   if (page==0) {
     for (int i=0;i<10;i++) {
-      int bx,by; menuRect(i,bx,by);
-      if (x>=bx&&x<=bx+150&&y>=by&&y<=by+36) {
+      int bx,by; menuRect(i,&bx,&by);
+      if (x>=bx&&x<=bx+148&&y>=by&&y<=by+36) {
         if (i==9){ goMain(); return; }
         if (i==8){ page=10; setup_draw(); return; }
         if (i==7){ settings_reset_intros(); setup_draw(); return; }
@@ -421,21 +413,22 @@ void setup_touch(int x,int y) {
     return;
   }
   if (page==4) {
-    if (x>=60&&x<=260&&y>=80&&y<=104){ inputOpen(cfg.otaUrl,127,4,false); return; }
-    if (x>=60&&x<=260&&y>=108&&y<=132){ inputOpen(cfg.otaPrevUrl,127,4,false); return; }
-    if (y>=136&&y<=164) {
-      const char* u = nullptr;
-      if (x>=60&&x<=155) u = cfg.otaUrl;
-      else if (x>=165&&x<=260) u = cfg.otaPrevUrl;
-      if (u) {
-        strcpy(otaMsg,"Загрузка...");
+    if (x>=60&&x<=260&&y>=70&&y<=96){ inputOpen(cfg.otaUrl,127,4,false); return; }
+    if (x>=60&&x<=260&&y>=100&&y<=130){
+      strcpy(otaMsg,"Загрузка...");
+      setup_draw();
+      if (!wifi_connected()) wifi_connect(10000);
+      int r = ota_update(cfg.otaUrl);
+      if (r==0) {
+        strcpy(otaMsg,"Успех! Перезагрузка");
         setup_draw();
-        if (!wifi_connected()) wifi_connect(10000);
-        int r = ota_update(u);
-        if (r==0) { strcpy(otaMsg,"Успех! Перезагрузка"); setup_draw(); delay(1200); ESP.restart(); }
-        else { sprintf(otaMsg,"Ошибка %d",r); setup_draw(); }
-        return;
+        delay(1200);
+        ESP.restart();
+      } else {
+        sprintf(otaMsg,"Ошибка %d", r);
+        setup_draw();
       }
+      return;
     }
     if (x>=130&&x<=190&&y>=180&&y<=206){page=0;setup_draw();return;}
     return;
