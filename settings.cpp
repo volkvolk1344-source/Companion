@@ -20,7 +20,7 @@ extern int currentScreen;
 Settings cfg;
 const char* dowNames[7] = { "Пн","Вт","Ср","Чт","Пт","Сб","Вс" };
 
-static int page = 0;   // 0 меню,1 расписание,2 wifi,3 sync,4 update,6 цитаты,7 ввод цитаты,8 ввод,9 сети,10 сброс,11 сохранённые
+static int page = 0;
 static int prevPage = 0;
 static int editDay = 0;
 static char qbuf[200];
@@ -29,14 +29,18 @@ static String releaseTags[20];
 static String releaseUrls[20];
 static int releaseCount = 0;
 static int releasePage = 0;
+static int releaseOffset = 0;
 static bool releasesFetched = false;
 static bool pendingFetch = false;
-static int releasesError = 0; // 0 нет,1 нет сети,2 http,3 парсинг
+static int releasesError = 0;
+static bool updateAvailable = false;
+static bool bgPending = false;
+static uint32_t lastBgCheck = 0;
 
 static char* editBuf = nullptr;
 static int editBufMax = 0;
 static char inputBackup[128];
-static int editKind = 0; // 1 ssid,2 pass
+static int editKind = 0;
 
 static char syncMsg[40] = "";
 static char otaMsg[40] = "";
@@ -78,6 +82,26 @@ static const char* (*kbCur())[8] {
   return kbUpper ? kbRuUp : kbRuLow;
 }
 
+// сравнение версий: a новее b? ("v1.0.2" vs "1.0.1")
+static int verPart(const char* s, int idx){
+  int v=0,ci=0;
+  while(*s=='v'||*s=='V')s++;
+  while(*s){
+    if(*s=='.'){ if(ci==idx)break; ci++; s++; continue; }
+    if(ci==idx && *s>='0' && *s<='9') v=v*10+(*s-'0');
+    s++;
+  }
+  return v;
+}
+static bool versionNewer(const char* a, const char* b){
+  for(int i=0;i<3;i++){
+    int va=verPart(a,i), vb=verPart(b,i);
+    if(va!=vb) return va>vb;
+  }
+  return false;
+}
+bool settings_updateAvailable(){ return updateAvailable; }
+
 static void defaults() {
   cfg.magic = CFG_MAGIC;
   strcpy(cfg.name, "Волчонок");
@@ -115,7 +139,7 @@ void settings_reset_intros() {
   cfg.breatheIntroSeen=false; cfg.remindIntroSeen=false; cfg.moodIntroSeen=false;
   settings_save();
 }
-void settings_open() { page=0; releasesFetched=false; releaseCount=0; releasesError=0; pendingFetch=false; setup_draw(); }
+void settings_open() { page=0; releasesFetched=false; releaseCount=0; releasesError=0; pendingFetch=false; releaseOffset=0; setup_draw(); }
 
 static void bump(int*h,int*m,int step){ int t=*h*60+*m+step; if(t<0)t+=1440; if(t>=1440)t-=1440; *h=t/60; *m=t%60; }
 static void rowTime(int y,const char*label,int h,int m){
@@ -198,18 +222,26 @@ static void drawSyncPage(){
 static void drawUpdatePage(){
   fcolor(COLOR_ACCENT); ftext("Обновление",16,20);
   char vb[24]; sprintf(vb,"Версия: %s",FW_VERSION);
-  fcolor(COLOR_TEXT); ftext(vb,16,46);
+  fcolor(COLOR_TEXT); ftext(vb,16,44);
   if (releasePage==1){ fcolor(COLOR_TEXT); ftext(otaMsg,16,80); ui_button(130,180,60,26,"Назад"); return; }
-  if (!releasesFetched){ fcolor(COLOR_DIM); ftext("Загрузка списка...",16,64); ui_button(130,180,60,26,"Назад"); return; }
-  if (releasesError==1){ fcolor(COLOR_WARN); ftext("Нет сети",16,64); ui_button(60,90,200,26,"Повторить"); ui_button(130,180,60,26,"Назад"); return; }
-  if (releasesError==2){ fcolor(COLOR_WARN); ftext("Ошибка HTTP",16,64); ui_button(60,90,200,26,"Повторить"); ui_button(130,180,60,26,"Назад"); return; }
-  if (releasesError==3){ fcolor(COLOR_WARN); ftext("Ошибка данных",16,64); ui_button(60,90,200,26,"Повторить"); ui_button(130,180,60,26,"Назад"); return; }
-  if (releaseCount==0){ fcolor(COLOR_DIM); ftext("Нет релизов",16,64); ui_button(60,90,200,26,"Обновить список"); ui_button(130,180,60,26,"Назад"); return; }
-  fcolor(COLOR_DIM); ftext("Выбери версию:",16,64);
-  int show=releaseCount; if(show>4)show=4;
-  for(int i=0;i<show;i++) ui_button(60,80+i*28,200,24,releaseTags[i].c_str());
-  ui_button(60,210,200,24,"URL вручную");
-  ui_button(130,180,60,26,"Назад");
+  if (!releasesFetched){ fcolor(COLOR_DIM); ftext("Загрузка списка...",16,62); ui_button(130,180,60,26,"Назад"); return; }
+  if (releasesError){ fcolor(COLOR_WARN); ftext("Нет сети / ошибка",16,62); ui_button(60,90,200,26,"Повторить"); ui_button(130,180,60,26,"Назад"); return; }
+  if (releaseCount==0){ fcolor(COLOR_DIM); ftext("Нет релизов",16,62); ui_button(60,90,200,26,"Обновить список"); ui_button(130,180,60,26,"Назад"); return; }
+  fcolor(COLOR_DIM); ftext("Выбери версию:",16,62);
+  int show=releaseCount-releaseOffset; if(show>4)show=4;
+  for(int i=0;i<show;i++){
+    char lbl[32];
+    sprintf(lbl,"%s%s",releaseTags[releaseOffset+i].c_str(),
+            (releaseOffset==0 && i==0)?" (нов.)":"");
+    ui_button(60,78+i*26,200,24,lbl);
+  }
+  if(releaseCount>4){
+    char pg[12]; sprintf(pg,"%d/%d",releaseOffset/4+1,(releaseCount+3)/4);
+    ui_button(40,184,40,24,"<"); ui_button(240,184,40,24,">");
+    fcolor(COLOR_TEXT); int w=fwidth(pg); ftext(pg,160-w/2,198);
+  }
+  ui_button(8,210,150,24,"URL вручную");
+  ui_button(162,210,150,24,"Назад");
 }
 static void drawResetPage(){
   fcolor(COLOR_ACCENT); ftext("Сброс счётчика",16,20);
@@ -221,49 +253,28 @@ static const char* menuItems[10]={"Время и дата","Имя волка","
 static void menuRect(int i,int& bx,int& by){ bx=(i%2==0)?8:166; by=32+(i/2)*40; }
 
 static void fetchReleases() {
-  Serial.println("[OTA] fetchReleases start");
-  Serial.printf("[OTA] wifi=%d\n", wifi_connected());
   releaseCount=0; releasesError=0;
-  if (!wifi_connected()){
-    Serial.println("[OTA] connecting wifi...");
-    if(!wifi_connect(8000)) {
-      Serial.println("[OTA] wifi connect failed");
-      releasesError=1; releasesFetched=true; return;
-    }
-  }
+  if (!wifi_connected()){ if(!wifi_connect(8000)) { releasesError=1; releasesFetched=true; return; } }
   HTTPClient http;
   http.setTimeout(12000);
   WiFiClientSecure client;
   client.setInsecure();
-  Serial.println("[OTA] http.begin...");
-  if (!http.begin(client,"https://api.github.com/repos/volkvolk1344-source/Companion/releases")) {
-    Serial.println("[OTA] http.begin failed");
-    releasesError=2; releasesFetched=true; return;
-  }
-  Serial.println("[OTA] http.GET...");
+  if (!http.begin(client,"https://api.github.com/repos/volkvolk1344-source/Companion/releases")) { releasesError=2; releasesFetched=true; return; }
   int code=http.GET();
-  Serial.printf("[OTA] http code=%d\n", code);
   if (code!=HTTP_CODE_OK){ http.end(); releasesError=2; releasesFetched=true; return; }
   String payload=http.getString();
   http.end();
-  Serial.printf("[OTA] payload len=%d\n", payload.length());
   DynamicJsonDocument doc(16384);
   DeserializationError err=deserializeJson(doc,payload);
-  Serial.printf("[OTA] json err=%s, size=%d\n", err.c_str(), doc.size());
   if (err){ releasesError=3; releasesFetched=true; return; }
   for (int i=0;i<doc.size() && releaseCount<20;i++){
     if (doc[i]["assets"].size()>0){
       const char* tag=doc[i]["tag_name"];
       const char* url=doc[i]["assets"][0]["browser_download_url"];
-      if (tag && url){
-        Serial.printf("[OTA] found: %s -> %s\n", tag, url);
-        releaseTags[releaseCount]=String(tag);
-        releaseUrls[releaseCount]=String(url);
-        releaseCount++;
-      }
+      if (tag && url){ releaseTags[releaseCount]=String(tag); releaseUrls[releaseCount]=String(url); releaseCount++; }
     }
   }
-  Serial.printf("[OTA] total releases=%d\n", releaseCount);
+  updateAvailable = (releaseCount>0) && versionNewer(releaseTags[0].c_str(), FW_VERSION);
   releasesFetched=true;
 }
 
@@ -349,16 +360,21 @@ void setup_touch(int x,int y) {
   }
   if (page==4){
     if (releasePage==0){
-      int show=releaseCount; if(show>4)show=4;
+      if (releasesError || releaseCount==0){
+        if(x>=60&&x<=260&&y>=90&&y<=116){ releasesFetched=false; pendingFetch=true; setup_draw(); return; }
+        if(x>=162&&x<=312&&y>=210&&y<=234){ page=0; setup_draw(); return; }
+        return;
+      }
+      int show=releaseCount-releaseOffset; if(show>4)show=4;
       for(int i=0;i<show;i++){
-        if(x>=60&&x<=260&&y>=80+i*28&&y<=104+i*28){
-          releasePage=1; strcpy(otaMsg,"Загрузка: 0%"); setup_draw();
-          int r=ota_update_with_progress(releaseUrls[i].c_str(),[](int d,int t){
-            if(t>0){
-              int pct=(d*100)/t;
-              sprintf(otaMsg,"Загрузка: %3d%%",pct);   // фикс. ширина — % не прыгает
-            } else sprintf(otaMsg,"Загрузка: %d КБ",d/1024);
-            tft.fillRect(16,68,288,26,COLOR_BG);        // стираем с запасом над baseline
+        if(x>=60&&x<=260&&y>=78+i*26&&y<=102+i*26){
+          int idx=releaseOffset+i;
+          releasePage=1; strcpy(otaMsg,"Загрузка:   0%"); setup_draw();
+          if(!wifi_connected()) wifi_connect(10000);
+          int r=ota_update_with_progress(releaseUrls[idx].c_str(),[](int d,int t){
+            if(t>0){ int pct=(d*100)/t; sprintf(otaMsg,"Загрузка: %3d%%",pct); }
+            else sprintf(otaMsg,"Загрузка: %d КБ",d/1024);
+            tft.fillRect(16,68,288,26,COLOR_BG);
             fcolor(COLOR_TEXT); ftext(otaMsg,16,80);
           });
           if(r==0){ strcpy(otaMsg,"Успех! Перезагрузка"); setup_draw(); delay(1200); ESP.restart(); }
@@ -369,9 +385,12 @@ void setup_touch(int x,int y) {
           setup_draw(); delay(2000); releasePage=0; setup_draw(); return;
         }
       }
-      if(x>=60&&x<=260&&y>=210&&y<=234){ inputOpen(cfg.otaUrl,127,4,3,false); return; }
-      if(x>=60&&x<=260&&y>=90&&y<=116){ releasesFetched=false; pendingFetch=true; setup_draw(); return; } // Повторить / Обновить список
-      if(x>=130&&x<=190&&y>=180&&y<=206){ page=0; setup_draw(); return; }
+      if(releaseCount>4 && y>=184 && y<=208){
+        if(x>=40&&x<=80){ releaseOffset-=4; if(releaseOffset<0)releaseOffset=0; setup_draw(); return; }
+        if(x>=240&&x<=280){ releaseOffset+=4; if(releaseOffset>releaseCount-4)releaseOffset=(releaseCount>4)?releaseCount-4:0; setup_draw(); return; }
+      }
+      if(x>=8&&x<=158&&y>=210&&y<=234){ inputOpen(cfg.otaUrl,127,4,3,false); return; }
+      if(x>=162&&x<=312&&y>=210&&y<=234){ page=0; setup_draw(); return; }
       return;
     }
     return;
@@ -431,5 +450,10 @@ void setup_touch(int x,int y) {
 }
 
 void settings_tick() {
-  if (page==4 && pendingFetch) { pendingFetch=false; fetchReleases(); setup_draw(); }
+  if (page==4 && pendingFetch) { pendingFetch=false; fetchReleases(); setup_draw(); return; }
+  // фоновая проверка обновления раз в час при подключённом Wi-Fi
+  if (wifi_connected() && !pendingFetch && millis()-lastBgCheck>3600000UL) {
+    lastBgCheck=millis();
+    fetchReleases();
+  }
 }

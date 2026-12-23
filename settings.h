@@ -31,4 +31,5 @@ void settings_open();
 void setup_draw();
 void setup_touch(int x, int y);
 void settings_tick();
+bool settings_updateAvailable();
 #endif

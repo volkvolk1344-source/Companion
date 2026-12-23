@@ -20,6 +20,25 @@ void ui_button(int x,int y,int w,int h,const char* label){
   if(tx+tw>x+w-2)tx=x+w-tw-2;
   ftext(label,tx,y+h/2+4);
 }
+// иконки статуса в верхнем баре: Wi-Fi слева, обновление справа от времени
+// иконки статуса: под именем волка, слева (Wi-Fi + стрелка обновления в ряд)
+void ui_updateStatusIcons(){
+  // Wi-Fi (12x12 в позиции 4,26)
+  tft.fillRect(4,26,12,12,COLOR_BG);
+  bool on=wifi_connected();
+  uint16_t c= on?COLOR_OK:COLOR_DIM;
+  tft.fillRect(8,35,2,2,c);     // точка
+  tft.fillRect(6,32,6,2,c);     // малая дуга
+  tft.fillRect(4,29,10,2,c);    // большая дуга
+  // стрелка обновления (12x12 в позиции 18,26)
+  tft.fillRect(18,26,12,12,COLOR_BG);
+  if(settings_updateAvailable()){
+    tft.fillRect(22,27,2,5,COLOR_ACCENT);   // ствол
+    tft.fillRect(20,32,6,2,COLOR_ACCENT);   // крылья
+    tft.fillRect(21,34,4,2,COLOR_ACCENT);
+    tft.fillRect(22,36,2,2,COLOR_ACCENT);   // остриё
+  }
+}
 
 void ui_updateTopBar(){
   tft.fillRect(0,0,SCREEN_WIDTH,24,0x0000);
@@ -32,6 +51,7 @@ void ui_updateTopBar(){
   sprintf(db,"%s %02d.%02d.%04d",clock_weekday(),clock_day(),clock_month(),clock_year());
   int w=fwidth(db);
   fcolor(COLOR_TEXT); ftext(db,320-w-4,16);
+  ui_updateStatusIcons();  // ← добавлено
 }
 
 void ui_updateTopBarTime(){

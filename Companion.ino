@@ -9,7 +9,7 @@
 #include "myquotes.h"
 #include "pet.h"
 #include "clock.h"
-#include "wifimgr.h"        // ← добавь эту строку
+#include "wifimgr.h"
 #include "settings.h"
 #include "remind.h"
 #include "font.h"
@@ -58,13 +58,25 @@ void setup() {
 }
 
 void loop() {
-  wifi_autoTick();          // ← перемести сюда
-  settings_tick();          // ← и сюда
+  wifi_autoTick();
+  settings_tick();
+
   if (currentScreen == SCREEN_MAIN) {
     if (!showButtons) pet_loop();
+
+    // иконки Wi-Fi и обновления
+    static bool lastWifi = false;
+    static bool lastUpd  = false;
+    bool w = wifi_connected();
+    bool u = settings_updateAvailable();
+    if (w != lastWifi || u != lastUpd) {
+      lastWifi = w; lastUpd = u;
+      ui_updateStatusIcons();
+    }
+
     day_checkCompletion();
-    // после завершения экран мог стать DONE — дальше MAIN-логику не выполняем,
-    // иначе таймер/панель дорисуются поверх белого экрана празднования
+
+    // после завершения экран мог стать DONE — дальше MAIN-логику не выполняем
     if (currentScreen == SCREEN_MAIN) {
       static int lastShownSec = -1;
       static bool wasActive = false;
@@ -76,10 +88,12 @@ void loop() {
       } else {
         if (wasActive) { ui_updateTaskTimer(); wasActive = false; lastShownSec = -1; }
       }
+
       static int lastMinute = -1;
       int curMinute = clock_min();
       if (curMinute != lastMinute) { lastMinute = curMinute; ui_updateTopBarTime(); ui_updateTaskTimer(); }
-            // тик таймера рабочего дня каждую секунду (даже без активной задачи)
+
+      // тик таймера рабочего дня каждую секунду (даже без активной задачи)
       static int lastDaySec = -1;
       int dsec = clock_second();
       if (dsec != lastDaySec) { lastDaySec = dsec; ui_updateTaskTimer(); }
@@ -95,8 +109,7 @@ void loop() {
     }
   }
 
-  // цитата НЕ исчезает сама — только по тапу (блока с QUOTE_SHOW_MS больше нет)
-
+  // цитата НЕ исчезает сама — только по тапу
   if (clock_valid() && clock_hour() >= 22 && !night_doneToday()
       && currentScreen != SCREEN_NIGHT && currentScreen != SCREEN_STATS
       && currentScreen != SCREEN_ALERT) {
@@ -111,7 +124,7 @@ void loop() {
 
   if (currentScreen == SCREEN_DAY)    day_tick();
   if (currentScreen == SCREEN_BREATH) breathe_tick();
-  if (currentScreen == SCREEN_DONE) day_doneTick();
+  if (currentScreen == SCREEN_DONE)   day_doneTick();
 
   if (millis() - lastTouchTime < DEBOUNCE_MS) { delay(10); return; }
   TouchPoint tp = touch_getPoint();
@@ -119,7 +132,7 @@ void loop() {
   lastTouchTime = millis();
 
   switch (currentScreen) {
-    case SCREEN_MAIN: handleMainScreen(tp); break;
+    case SCREEN_MAIN:    handleMainScreen(tp); break;
     case SCREEN_QUOTE:
       if (!cfg.quoteIntroSeen) { if (intro_quote_touch(tp.x, tp.y)) showQuote(); }
       else goMain();
@@ -132,7 +145,7 @@ void loop() {
       if (!cfg.breatheIntroSeen) { if (intro_breathe_touch(tp.x, tp.y)) breathe_draw(); }
       else breathe_touch(tp.x, tp.y);
       break;
-    case SCREEN_GROUND: ground_touch(tp.x, tp.y); break;
+    case SCREEN_GROUND:  ground_touch(tp.x, tp.y); break;
     case SCREEN_MOOD:
       if (!cfg.moodIntroSeen) { if (intro_mood_touch(tp.x, tp.y)) mood_draw(); }
       else mood_touch(tp.x, tp.y);
@@ -141,13 +154,13 @@ void loop() {
       if (!cfg.remindIntroSeen) { if (intro_remind_touch(tp.x, tp.y)) remind_drawEdit(); }
       else remind_touchEdit(tp.x, tp.y);
       break;
-    case SCREEN_SET: setup_touch(tp.x, tp.y); break;
-    case SCREEN_ALERT: remind_touchAlert(alertIdx, tp.x, tp.y); break;
+    case SCREEN_SET:     setup_touch(tp.x, tp.y); break;
+    case SCREEN_ALERT:   remind_touchAlert(alertIdx, tp.x, tp.y); break;
     case SCREEN_TIMEINPUT: timeinput_touch(tp.x, tp.y); break;
-    case SCREEN_NIGHT: night_touch(tp.x, tp.y); break;
-    case SCREEN_STATS: stats_touch(tp.x, tp.y); break;
-    case SCREEN_CAL: cal_touch(tp.x, tp.y); break;
-    case SCREEN_DONE: day_doneTouch(tp.x, tp.y); break;
+    case SCREEN_NIGHT:   night_touch(tp.x, tp.y); break;
+    case SCREEN_STATS:   stats_touch(tp.x, tp.y); break;
+    case SCREEN_CAL:     cal_touch(tp.x, tp.y); break;
+    case SCREEN_DONE:    day_doneTouch(tp.x, tp.y); break;
   }
   delay(10);
 }
