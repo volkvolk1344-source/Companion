@@ -9,6 +9,7 @@
 #include "myquotes.h"
 #include "pet.h"
 #include "clock.h"
+#include "wifimgr.h"        // ← добавь эту строку
 #include "settings.h"
 #include "remind.h"
 #include "font.h"
@@ -49,6 +50,7 @@ void setup() {
   touch_init();
   settings_load();
   clock_init();
+  wifi_autoStart();
   ui_init();
   pet_init(80, 52, 5);
   ui_drawMainScreenMinimal();
@@ -61,6 +63,8 @@ void loop() {
     day_checkCompletion();
     // после завершения экран мог стать DONE — дальше MAIN-логику не выполняем,
     // иначе таймер/панель дорисуются поверх белого экрана празднования
+    wifi_autoTick();
+    settings_tick();
     if (currentScreen == SCREEN_MAIN) {
       static int lastShownSec = -1;
       static bool wasActive = false;

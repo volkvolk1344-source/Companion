@@ -4,13 +4,89 @@
 #include <WiFiUdp.h>
 #include <HTTPClient.h>
 #include <Update.h>
+#include <LittleFS.h>
 #include "wifimgr.h"
 #include "settings.h"
 #include "config.h"
 
+struct WifiNet { char ssid[33]; char pass[65]; };
+struct WifiStore { uint32_t magic; int count; WifiNet nets[MAX_WIFI_NETS]; };
+static WifiStore store;
+#define WSTORE_MAGIC 0x57494631
+
+static int autoIdx = -1;
+static uint32_t autoT0 = 0;
+static bool autoActive = false;
+
 bool wifi_connected() { return WiFi.status() == WL_CONNECTED; }
 
+void wifi_store_load() {
+  store.magic = WSTORE_MAGIC;
+  store.count = 0;
+  for (int i=0;i<MAX_WIFI_NETS;i++){ store.nets[i].ssid[0]=0; store.nets[i].pass[0]=0; }
+  if (LittleFS.begin()) {
+    File f = LittleFS.open("/wifi.bin","r");
+    if (f) { WifiStore t; f.readBytes((char*)&t,sizeof(t)); f.close(); if (t.magic==WSTORE_MAGIC && t.count>=0 && t.count<=MAX_WIFI_NETS) store=t; }
+  }
+}
+
+static void store_save() {
+  if (!LittleFS.begin()) return;
+  File f = LittleFS.open("/wifi.bin","w");
+  if (f) { f.write((uint8_t*)&store,sizeof(store)); f.close(); }
+}
+
+int wifi_store_count() { return store.count; }
+
+void wifi_store_get(int i, char* ssid, char* pass) {
+  if (i<0 || i>=store.count) { ssid[0]=0; pass[0]=0; return; }
+  strcpy(ssid, store.nets[i].ssid);
+  strcpy(pass, store.nets[i].pass);
+}
+
+void wifi_saveNet(const char* ssid, const char* pass) {
+  if (!ssid || ssid[0]==0) return;
+  for (int i=0;i<store.count;i++) {
+    if (strcmp(store.nets[i].ssid, ssid)==0) { strcpy(store.nets[i].pass, pass?pass:""); store_save(); return; }
+  }
+  if (store.count < MAX_WIFI_NETS) {
+    strncpy(store.nets[store.count].ssid, ssid, 32); store.nets[store.count].ssid[32]=0;
+    strncpy(store.nets[store.count].pass, pass?pass:"", 64); store.nets[store.count].pass[64]=0;
+    store.count++;
+    store_save();
+  }
+}
+
+void wifi_store_remove(int i) {
+  if (i<0 || i>=store.count) return;
+  for (int j=i;j<store.count-1;j++) store.nets[j]=store.nets[j+1];
+  store.count--;
+  store_save();
+}
+
+void wifi_autoStart() {
+  if (store.count==0 || wifi_connected()) return;
+  autoIdx=0; autoActive=true; autoT0=millis();
+  WiFi.mode(WIFI_STA);
+  WiFi.setTxPower(WIFI_POWER_11dBm);
+  WiFi.begin(store.nets[0].ssid, store.nets[0].pass);
+}
+
+void wifi_autoTick() {
+  if (!autoActive) return;
+  if (wifi_connected()) { autoActive=false; WiFi.setSleep(true); return; }
+  if (millis()-autoT0 > 8000) {
+    autoIdx++;
+    if (autoIdx>=store.count) { autoActive=false; WiFi.mode(WIFI_OFF); return; }
+    WiFi.begin(store.nets[autoIdx].ssid, store.nets[autoIdx].pass);
+    autoT0=millis();
+  }
+}
+
+bool wifi_autoActive() { return autoActive; }
+
 bool wifi_connect(uint32_t timeoutMs) {
+  autoActive=false;  // ручное подключение отменяет авто
   if (wifi_connected()) return true;
   if (strlen(cfg.ssid) == 0) return false;
   WiFi.mode(WIFI_STA);
@@ -25,6 +101,7 @@ bool wifi_connect(uint32_t timeoutMs) {
 }
 
 int wifi_scanNet(String* out, int max) {
+  autoActive=false;
   WiFi.mode(WIFI_STA);
   WiFi.setTxPower(WIFI_POWER_11dBm);
   pinMode(TFT_BL, OUTPUT);
@@ -78,6 +155,7 @@ bool ntp_sync(uint32_t* epochOut) {
 int ota_update_with_progress(const char* url, ProgressCallback cb) {
   if (!wifi_connected()) return -1;
   HTTPClient http;
+  http.setTimeout(15000);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   http.setRedirectLimit(5);
   WiFiClientSecure client;
@@ -99,9 +177,7 @@ int ota_update_with_progress(const char* url, ProgressCallback cb) {
       downloaded += c;
       if (cb) cb(downloaded, len);
       if (len > 0) remaining -= c;
-    } else {
-      delay(10);
-    }
+    } else delay(10);
   }
   if (!Update.end(true)) { http.end(); return -3; }
   if (!Update.isFinished()) { http.end(); return -3; }
@@ -109,6 +185,4 @@ int ota_update_with_progress(const char* url, ProgressCallback cb) {
   return 0;
 }
 
-int ota_update(const char* url) {
-  return ota_update_with_progress(url, nullptr);
-}
+int ota_update(const char* url) { return ota_update_with_progress(url, nullptr); }
